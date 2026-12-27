@@ -96,7 +96,9 @@ fn scan_file(dir: str, file: u32, mask: u64) -> Vec<Spot> needs { std.sys.Fs } {
         let fd = std.sys.Fs.open(node_file_path(dir, file), .Read)?
         defer { std.sys.Fs.close_quiet(move fd) }
         let end = std.sys.Fs.size(fd)?
-        let need = SPOT_HEAD + HEADER_LEN
+        // The least and the most that has to be read to know a block.
+        let least = SPOT_HEAD + HEADER_LEN
+        let need = SPOT_HEAD + HEADER_V2_LEN
         let head = std.bytes.Bytes.zeroed(need)
         let magic: u32 = 0
         let size: u64 = 0
@@ -104,22 +106,23 @@ fn scan_file(dir: str, file: u32, mask: u64) -> Vec<Spot> needs { std.sys.Fs } {
         // The bytes of the file from `have` on.
         let some = std.bytes.Bytes.new()
         let have: u64 = 0
-        while at + need <= end {
-            if at + need > have + some.len() {
+        while at + least <= end {
+            let want = if at + need <= end { need } else { end - at }
+            if at + want > have + some.len() {
                 some.clear()
                 have = at
                 std.sys.Fs.read_at(fd, at, if size < NODE_READ / 16 { NODE_READ } else { HEADER_READ }, mut some)?
-                if some.len() < need { break }
+                if some.len() < want { break }
             }
-            let raw = some.view_of()[at - have..at - have + need]
+            let raw = some.view_of()[at - have..at - have + want]
             if std.bytes.load_u64_le(raw, 0) == 0 { break }
-            unmask(raw, mut head.slice_mut(0, need), mask, at)
-            let h = head.view_of()
+            unmask(raw, mut head.slice_mut(0, want), mask, at)
+            let h = head.view_of()[0..want]
             if at == 0 { magic = std.bytes.load_u32_le(h, 0) }
             size = std.bytes.load_u32_le(h, 4).to_u64()
-            if std.bytes.load_u32_le(h, 0) != magic || size <= HEADER_LEN || size > MAX_BLOCK || at + SPOT_HEAD + size > end { break }
+            if std.bytes.load_u32_le(h, 0) != magic || size <= header_len(h[SPOT_HEAD..want]) || size > MAX_BLOCK || at + SPOT_HEAD + size > end { break }
             out.push(Spot {
-                hash: sha256d(h[SPOT_HEAD..need]),
+                hash: block_hash(h[SPOT_HEAD..want]),
                 prev: load32(h, SPOT_HEAD + 4),
                 at: at + SPOT_HEAD,
                 file: file,
@@ -217,7 +220,7 @@ pub fn NodeFiles.read(f: NodeFiles, height: u32, limit: u64) -> Option<Batch> ne
     let raw = batch.raw.view_of()
     for k in 0..batch.blocks.len() {
         let at = batch.blocks[k].at
-        if sha256d(raw[at..at + HEADER_LEN]) != f.spots[first + k].hash { return .None }
+        if block_hash(raw[at..at + f.spots[first + k].size.to_u64()]) != f.spots[first + k].hash { return .None }
     }
     .Some(batch)
 }

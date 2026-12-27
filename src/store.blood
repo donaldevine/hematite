@@ -14,7 +14,7 @@ pub linear struct Store {
     touched: Touched,
 }
 
-const MANIFEST_MAGIC: str = "hematite index 2"
+const MANIFEST_MAGIC: str = "hematite index 3"
 
 /// Segments are merged up to this size. Bigger ones would make lookups a little faster, but a
 /// merge copies everything, and no new block is indexed while it runs.
@@ -313,7 +313,8 @@ pub fn Store.looks_right(st: Store) -> bool needs { std.sys.Fs } {
     for i in 0..TRIED_BLOCKS {
         let b = st.ix.block(((n - 1).to_u64() * i / (TRIED_BLOCKS - 1)).to_u32())
         if b.file & NODE_BIT == 0 { continue }
-        try { st.ix.bytes_at(b.file, b.at, b.at + HEADER_LEN) { raw => sha256d(raw) == b.hash }? } catch { Gone {} => return false }
+        let to = b.at + min_u64(HEADER_V2_LEN, b.size.to_u64())
+        try { st.ix.bytes_at(b.file, b.at, to) { raw => block_hash(raw) == b.hash }? } catch { Gone {} => return false }
     }
     true
 }

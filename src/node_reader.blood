@@ -110,7 +110,7 @@ pub fn NodeReader.fetch(mut r: NodeReader, number: u32, from: u64, to: u64, mut 
 
 /// Whether `raw` is the block of this row.
 fn is_block(raw: [u8], b: BlockRow) -> bool {
-    raw.len == b.size.to_u64() && block_sum(raw) == b.sum && sha256d(raw[0..HEADER_LEN]) == b.hash
+    raw.len == b.size.to_u64() && block_sum(raw) == b.sum && block_hash(raw) == b.hash
 }
 
 /// Whether `raw` is the transaction `id`, and nothing more.

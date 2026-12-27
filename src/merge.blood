@@ -293,7 +293,7 @@ fn write_merged(parts: Vec<TableView>, places: Vec<Place>, fd: std.os.Fd) -> Lay
             row.file = places[n].file
             row.at = places[n].at
             n = n + 1
-            push_block_row(mut blocks, row, raw[at + 32..at + 32 + HEADER_LEN])
+            push_block_row(mut blocks, row, raw[at + 32..at + 32 + HEADER_SLOT])
         }
     }
     for i in 0..parts.len() {

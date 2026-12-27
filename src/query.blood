@@ -58,7 +58,7 @@ fn push_flag(mut out: std.bytes.Bytes, flag: bool) { out.push_str(if flag { "tru
 fn Index.median_time(ix: Index, height: u32) -> u32 {
     let times: Vec<u32> = []
     let from = if height > 10 { height - 10 } else { 0 }
-    for h in from..height + 1 { times.push(std.bytes.load_u32_le(ix.header(h), 68)) }
+    for h in from..height + 1 { times.push(header_time(ix.header(h))) }
     times.sort_unstable_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
     times[times.len() / 2]
 }
@@ -380,7 +380,7 @@ pub fn Index.push_status(ix: Index, mut out: std.bytes.Bytes, height: Option<u32
     }
     out.push_str("{\"confirmed\":true,\"block_height\":$h,\"block_hash\":")
     push_quoted_hash(mut out, ix.block(h).hash)
-    out.push_str(",\"block_time\":${std.bytes.load_u32_le(ix.header(h), 68)}}")
+    out.push_str(",\"block_time\":${header_time(ix.header(h))}}")
 }
 
 fn push_output(mut out: std.bytes.Bytes, script: [u8], value: u64, net: Network) {

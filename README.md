@@ -5,7 +5,7 @@
 <p>Esplora and Electrum server for Bitcoin, written in Blood</p>
 </div>
 
-Hematite reads blocks from Bitcoin Core, keeps its own index and serves wallets and explorers over the [Esplora REST API](https://github.com/Blockstream/esplora/blob/master/API.md) and the Electrum protocol. It is a single program written in [Blood](https://github.com/anomalyco/blood), with no other dependencies and no database.
+Hematite reads blocks from Bitcoin Core, or from Bitcoin Knots for XBT, keeps its own index and serves wallets and explorers over the [Esplora REST API](https://github.com/Blockstream/esplora/blob/master/API.md) and the Electrum protocol. It is a single program written in [Blood](https://github.com/anomalyco/blood), with no other dependencies and no database.
 
 > [!WARNING]
 > This is an experiment. Blood is pre-alpha, and Hematite has only been tested on regtest and on the first 200,000 mainnet blocks, not on the full chain. Don't use it with real money.
@@ -45,6 +45,22 @@ The options are named as in Blockstream's electrs. `./hematite --help` lists the
 ```bash
 curl http://127.0.0.1:3000/blocks/tip/height
 ```
+
+### XBT
+
+`--chain xbt` serves XBT from Bitcoin Knots with the BLAKE2b fork. The default is `--chain btc`. Point it at the Knots node, for example:
+
+```bash
+./hematite --chain xbt --daemon-dir /var/lib/bitcoin-knots --daemon-rpc-addr 127.0.0.1:8432 --db-dir ./db
+```
+
+- One Hematite serves one chain. To serve both, run two, each with its own `--http-addr`, `--electrum-rpc-addr` and `--monitoring-addr`.
+- The XBT index is kept in its own folder (`./db/mainnet-xbt`), and Hematite refuses to start when bitcoind follows the other chain.
+- From the fork on, block headers are 164 bytes, in REST and Electrum replies too. Electrum wallets made for Bitcoin may not accept them.
+
+XBT has been tested on regtest and against a sample of mainnet blocks, not by indexing the mainnet chain.
+
+An index built by an earlier version of Hematite has to be deleted and built again.
 
 ### Going public
 

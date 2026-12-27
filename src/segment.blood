@@ -5,7 +5,8 @@
 //
 //   header        64 bytes: magic, first height, blocks, first tx number, txs, spends, history
 //                 rows, scripts, file length
-//   blocks       144 bytes each, by height: hash, header, where the raw block is, checksum
+//   blocks       232 bytes each, by height: hash, header (80 bytes, or XBT's 164, then zeros),
+//                where the raw block is, checksum
 //   first txs      4 bytes each, by height: the number of the block's first transaction
 //   txs           36 bytes each, by tx number: txid, where the tx starts in its block
 //   tx index      12 bytes each: first 8 bytes of the txid -> tx number
@@ -20,7 +21,9 @@
 namespace hematite
 
 pub const SEGMENT_HEADER: u64 = 64
-pub const BLOCK_ROW: u64 = 144
+pub const BLOCK_ROW: u64 = 232
+/// The room for a header in a block row.
+pub const HEADER_SLOT: u64 = 168
 pub const FIRST_ROW: u64 = 4
 pub const TX_ROW: u64 = 36
 pub const KEY_ROW: u64 = 12
@@ -32,7 +35,7 @@ pub const SCRIPT_ROW: u64 = 20
 pub const FENCE_ROWS: u64 = 256
 pub const FENCE_KEY: u64 = 8
 
-const SEGMENT_MAGIC: [u8; 8] = b"HEMATIT2"
+const SEGMENT_MAGIC: [u8; 8] = b"HEMATIT3"
 
 /// A file on disk that this program did not write, or that was cut short.
 pub struct Corrupt { what: str }
@@ -161,6 +164,7 @@ pub fn block_sum(raw: [u8]) -> u32 { (std.hash.xxh64(raw, 0) & 0xffffffff).to_u3
 pub fn push_block_row(mut out: std.bytes.Bytes, b: BlockRow, header: [u8]) {
     out.push_bytes(b.hash)
     out.push_bytes(header)
+    for _ in header.len..HEADER_SLOT { out.push_byte(0) }
     out.push_u32_le(b.first_tx)
     out.push_u32_le(b.txs)
     out.push_u32_le(b.file)
@@ -181,13 +185,13 @@ pub fn load32(raw: [u8], at: u64) -> [u8; 32] {
 pub fn load_block_row(raw: [u8], at: u64) -> BlockRow {
     BlockRow {
         hash: load32(raw, at),
-        first_tx: std.bytes.load_u32_le(raw, at + 112),
-        txs: std.bytes.load_u32_le(raw, at + 116),
-        file: std.bytes.load_u32_le(raw, at + 120),
-        size: std.bytes.load_u32_le(raw, at + 124),
-        at: std.bytes.load_u64_le(raw, at + 128),
-        weight: std.bytes.load_u32_le(raw, at + 136),
-        sum: std.bytes.load_u32_le(raw, at + 140),
+        first_tx: std.bytes.load_u32_le(raw, at + 200),
+        txs: std.bytes.load_u32_le(raw, at + 204),
+        file: std.bytes.load_u32_le(raw, at + 208),
+        size: std.bytes.load_u32_le(raw, at + 212),
+        at: std.bytes.load_u64_le(raw, at + 216),
+        weight: std.bytes.load_u32_le(raw, at + 224),
+        sum: std.bytes.load_u32_le(raw, at + 228),
     }
 }
 

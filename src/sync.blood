@@ -108,10 +108,11 @@ fn fetch_blocks(mut r: Rpc, mut batch: Batch, mut prev: [u8; 32], from: u32, to:
         let block = std.bytes.Bytes.new()
         while blocks.next_elem()? is .Some(one) {
             block.clear()
-            if !push_unhex(mut block, rpc_text(rpc_result(one)?)?) || block.len() < HEADER_LEN { fail bad_answer() }
+            if !push_unhex(mut block, rpc_text(rpc_result(one)?)?) { fail bad_answer() }
             let raw = block.view_of()
+            if raw.len < header_len(raw) { fail bad_answer() }
             if !std.bytes.eq(raw[4..36], prev) { return false }
-            prev = sha256d(raw[0..HEADER_LEN])
+            prev = block_hash(raw)
             batch.push(raw)
         }
     } catch {

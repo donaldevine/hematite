@@ -10,17 +10,37 @@ const MAX_PAUSE_NS: u64 = 5000000000
 /// How many threads talk to bitcoind for the clients.
 const HELPERS: u64 = 2
 
+/// Whether bitcoind knows of the BLAKE2b fork, from its answer to `getdeploymentinfo`.
+fn has_blake2b(info: std.json.Cursor) -> bool {
+    try {
+        let _ = info.field("blake2b")?.field("height")?.as_u64()?
+        true
+    } catch { std.json.Bad { .. } => false }
+}
+
+/// Fails unless bitcoind follows `chain`. Both chains call themselves "main".
+fn check_fork(mut r: Rpc, chain: ChainKind) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { BadOption, RpcError, std.json.Bad } {
+    let body = r.call("getdeploymentinfo", "[]")?
+    let forked = has_blake2b(rpc_result(std.json.Cursor.new(body.view_of()))?)
+    if forked && chain == .Btc {
+        fail BadOption.Wrong { message: "bitcoind follows XBT (it has the BLAKE2b fork): start with --chain xbt, or point at a node for BTC" }
+    }
+    if !forked && chain == .Xbt {
+        fail BadOption.Wrong { message: "--chain xbt needs Bitcoin Knots with the BLAKE2b fork, and this bitcoind doesn't have it" }
+    }
+}
+
 /// Waits for bitcoind to answer, and checks that it is one that can be used.
-fn wait_for_bitcoind(mut r: Rpc, net: Network) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { BadOption } {
+fn wait_for_bitcoind(mut r: Rpc, net: Network, chain: ChainKind) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { BadOption } {
     let shown = ""
     loop {
         let state = try {
             let body = r.call("getblockchaininfo", "[]")?
             let info = rpc_result(std.json.Cursor.new(body.view_of()))?
             // Another chain would be indexed without complaint, and shown with wrong addresses.
-            let chain = info.field("chain")?.as_str()?
-            if chain != net.chain() {
-                fail BadOption.Wrong { message: "bitcoind is on the chain \"$chain\", but --network asks for \"${net.chain()}\"" }
+            let network = info.field("chain")?.as_str()?
+            if network != net.chain() {
+                fail BadOption.Wrong { message: "bitcoind is on the chain \"$network\", but --network asks for \"${net.chain()}\"" }
             }
             if info.field("pruned")?.as_bool()? {
                 fail BadOption.Wrong { message: "bitcoind is pruned, and Hematite needs all blocks" }
@@ -28,7 +48,9 @@ fn wait_for_bitcoind(mut r: Rpc, net: Network) needs { std.sys.Fs, std.sys.Net, 
             let blocks = info.field("blocks")?.as_u64()?
             let headers = info.field("headers")?.as_u64()?
             // A regtest chain counts as unfinished when its blocks are old.
-            if blocks == headers && (net == .Regtest || !info.field("initialblockdownload")?.as_bool()?) { return }
+            let done = blocks == headers && (net == .Regtest || !info.field("initialblockdownload")?.as_bool()?)
+            check_fork(mut r, chain)?
+            if done { return }
             "bitcoind is still syncing: $blocks of $headers blocks"
         } catch {
             RpcError.Down { message } => message,
@@ -169,7 +191,7 @@ fn run(o: Options, files: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, st
     close_raw(open_listener(o.electrum_addr)?)
     close_raw(open_listener(o.monitoring_addr)?)
     let r = Rpc.new(o.daemon_addr, login)
-    wait_for_bitcoind(mut r, o.net)?
+    wait_for_bitcoind(mut r, o.net, o.chain)?
     let node = NodeDir { path: o.blocks_dir.clone(), open: node_files_each(files, o.threads) }
     let st = open_store(o.db_dir, node)?
     defer { st.close() }

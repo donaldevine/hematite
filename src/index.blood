@@ -228,11 +228,12 @@ pub fn Index.block(ix: Index, height: u32) -> BlockRow {
     load_block_row(ix.segments[s].table.view_of(), ix.segments[s].block_at(height))
 }
 
-/// The 80 header bytes of the block at `height`, which must be indexed.
+/// The header of the block at `height`, which must be indexed: 80 bytes, or XBT's 164.
 pub fn Index.header(ix: Index, height: u32) -> [u8] {
     let s = segment_of_height(ix.segments, height)
     let at = ix.segments[s].block_at(height) + 32
-    ix.segments[s].table.view_of()[at..at + HEADER_LEN]
+    let row = ix.segments[s].table.view_of()
+    row[at..at + header_len(row[at..at + HEADER_SLOT])]
 }
 
 /// The whole raw block at `height`, which must be indexed.

@@ -10,9 +10,11 @@ struct FakeNode {
     given: u64,
     /// Stop when the client is gone.
     quit: bool,
+    /// Whether it has the BLAKE2b fork.
+    forked: bool = false,
 }
 
-priv fn FakeNode.hash_of(node: FakeNode, height: u64) -> str { hash_text(sha256d(node.blocks[height][0..HEADER_LEN])) }
+priv fn FakeNode.hash_of(node: FakeNode, height: u64) -> str { hash_text(block_hash(node.blocks[height])) }
 
 /// What follows "result" and "error" in the answer to one call.
 priv fn fake_result(mut node: FakeNode, call: std.json.Cursor) -> str fails { std.json.Bad } {
@@ -22,6 +24,10 @@ priv fn fake_result(mut node: FakeNode, call: std.json.Cursor) -> str fails { st
     if method == "getrawmempool" { return "\"result\":[],\"error\":null" }
     if method == "getblockchaininfo" {
         return "\"result\":{\"chain\":\"regtest\",\"blocks\":${node.len - 1},\"headers\":${node.len - 1},\"initialblockdownload\":true,\"pruned\":false},\"error\":null"
+    }
+    if method == "getdeploymentinfo" {
+        let fork = if node.forked { ",\"blake2b\":{\"height\":1,\"active\":true}" } else { "" }
+        return "\"result\":{\"deployments\":{}$fork},\"error\":null"
     }
     let params = call.field("params")?
     let .Some(first) = params.next_elem()? else { return "\"result\":null,\"error\":{\"code\":-1,\"message\":\"no parameters\"}" }
@@ -237,11 +243,11 @@ test "missing blocks are read from bitcoind's files, or asked for" {
 }
 
 /// What waiting for bitcoind ends with when `net` is asked for.
-priv fn wait_text(addr: std.sys.SocketAddr, net: Network) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+priv fn wait_text(addr: std.sys.SocketAddr, net: Network, chain: ChainKind) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
     let r = Rpc.new(addr, .Given { text: "a:b" })
     defer { r.disconnect() }
     try {
-        wait_for_bitcoind(mut r, net)?
+        wait_for_bitcoind(mut r, net, chain)?
         "ok"
     } catch {
         BadOption.Shown { text } => text,
@@ -259,7 +265,10 @@ test "a bitcoind of another network is refused" {
         let seen: Vec<str> = []
         scope {
             let fake = fork { run_fake(listener, state) }
-            for net in [Network.Regtest, Network.Mainnet, Network.Signet] { seen.push(wait_text(addr, net)) }
+            for net in [Network.Regtest, Network.Mainnet, Network.Signet] { seen.push(wait_text(addr, net, .Btc)) }
+            seen.push(wait_text(addr, .Regtest, .Xbt))
+            state.with { n => n.forked = true }
+            for chain in [ChainKind.Xbt, ChainKind.Btc] { seen.push(wait_text(addr, .Regtest, chain)) }
             state.with { n => n.quit = true }
             // Wakes `accept`, should the fake wait there.
             try { std.sys.Net.close_quiet(std.sys.Net.connect(addr, .None)?) } catch { std.sys.IoError { .. } => () }
@@ -268,5 +277,89 @@ test "a bitcoind of another network is refused" {
         assert seen[0] == "ok"
         assert seen[1] == "bitcoind is on the chain \"regtest\", but --network asks for \"main\""
         assert seen[2] == "bitcoind is on the chain \"regtest\", but --network asks for \"signet\""
+        assert seen[3].starts_with("--chain xbt needs Bitcoin Knots")
+        assert seen[4] == "ok"
+        assert seen[5].starts_with("bitcoind follows XBT")
+    }
+}
+
+/// A block with a header of XBT's kind.
+priv fn make_xbt_block(nonce: u32, prev: [u8; 32], txs: Vec<Vec<u8>>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(0xa0000000)
+    out.push_bytes(prev)
+    out.push_bytes(root_of(txs))
+    // The block's time is split in two: 100 here, and the rest at 104.
+    out.push_u32_le(100)
+    out.push_u32_le(0x207fffff)
+    out.push_u32_le(nonce)
+    out.resize(104, 0)
+    out.push_u32_le(1700000000 + nonce - 100)
+    out.push_u16_le(txs.len().to_u16())
+    out.push_byte(4)
+    out.resize(164, 0)
+    push_size(mut out, txs.len())
+    for i in 0..txs.len() { out.push_bytes(txs[i]) }
+    out.into_vec()
+}
+
+/// A chain of `n` blocks that becomes XBT's at height `fork`.
+priv fn forked_chain(n: u32, fork: u32) -> Vec<Vec<u8>> {
+    let blocks: Vec<Vec<u8>> = []
+    let prev: [u8; 32] = [0; 32]
+    for i in 0..n {
+        let txs: Vec<Vec<u8>> = [make_coinbase(i, 50, 0x61)]
+        blocks.push(if i < fork { make_block(i, prev, txs) } else { make_xbt_block(i, prev, txs) })
+        prev = block_hash(blocks[i.to_u64()])
+    }
+    blocks
+}
+
+/// Whether the index has the hashes, headers and times of `blocks`, and its JSON shows them.
+priv fn has_chain(ix: Index, blocks: Vec<Vec<u8>>) -> bool {
+    if ix.height_count().to_u64() != blocks.len() { return false }
+    for h in 0..ix.height_count() {
+        let block = blocks[h.to_u64()]
+        let header = ix.header(h)
+        if !std.bytes.eq(header, block[0..header_len(block)]) { return false }
+        if ix.block(h).hash != block_hash(block) || header_time(header) != 1700000000 + h { return false }
+        let json = std.bytes.Bytes.new()
+        try { ix.push_block(mut json, h)? } catch { Truncated { .. } => return false }
+        let version: u32 = if is_v2(block) { 0x20000000 } else { 4 }
+        if find_bytes(json.view_of(), std.bytes.of_str("\"version\":$version,\"timestamp\":${1700000000 + h},"), 0) is .None { return false }
+    }
+    true
+}
+
+test "XBT blocks are indexed from bitcoind's files and from its answers, and found again" {
+    provide { std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Stdio.Null, std.sys.MemFs, std.tasks.PoolTasks } {
+        // Deep enough that most blocks come from the files, with the fork among those.
+        let blocks = forked_chain(1300, 600)
+        put_blocks("/files", blocks, 200, TEST_MASK)?
+        let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(l) ?? 0)
+        let listener = std.os.into_raw(move l)
+        let state = std.sync.Mutex.new(FakeNode { blocks: blocks.clone(), len: 1300, refusals: 0, given: 0, quit: false, forked: true })
+        defer { let _ = std.sync.Mutex.into_inner(move state) }
+        let seen: Vec<str> = []
+        scope {
+            let fake = fork { run_fake(listener, state) }
+            for dir in ["/files", "/none"] {
+                seen.push(try { import_text(addr, state, "/ix$dir", dir)? } catch { _ => "failed" })
+            }
+            state.with { n => n.quit = true }
+            // Wakes `accept`, should the fake wait there.
+            try { std.sys.Net.close_quiet(std.sys.Net.connect(addr, .None)?) } catch { std.sys.IoError { .. } => () }
+            std.tasks.Task.join_ok(move fake)
+        }
+        assert seen[0] == "ok true 100 100"
+        assert seen[1] == "ok true 1300 1300"
+        // Opened again, as after a restart.
+        for dir in ["/files", "/none"] {
+            let st = open_store("/ix$dir", NodeDir { path: .Some(dir.clone()), open: 2 })?
+            defer st.close()
+            assert st.looks_right()
+            assert has_chain(st.ix, blocks)
+        }
     }
 }

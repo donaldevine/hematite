@@ -1,0 +1,131 @@
+// Block headers. Bitcoin's have 80 bytes. XBT's have 164 from its fork on, say so with the top
+// bit of their version, and are hashed with BLAKE2b.
+namespace hematite
+
+/// The bytes of a header without the top bit of its version.
+pub const HEADER_LEN: u64 = 80
+/// The bytes of a header with it.
+pub const HEADER_V2_LEN: u64 = 164
+
+/// The top bit of the version, in the header's fourth byte.
+priv const V2_BIT: u8 = 0x80
+/// The bit of the flags byte that says the block's time is split in two fields.
+priv const TIME_OFFSET_BIT: u8 = 4
+
+/// Whether the header that `raw` starts with is one of XBT's.
+pub fn is_v2(raw: [u8]) -> bool { raw.len >= 4 && raw[3] & V2_BIT != 0 }
+
+/// How long the header that `raw` starts with is.
+pub fn header_len(raw: [u8]) -> u64 { if is_v2(raw) { HEADER_V2_LEN } else { HEADER_LEN } }
+
+/// The block's time. XBT can keep part of it in a second field.
+pub fn header_time(header: [u8]) -> u32 {
+    let time = std.bytes.load_u32_le(header, 68)
+    if !is_v2(header) || header[110] & TIME_OFFSET_BIT == 0 { return time }
+    ((time.to_u64() + std.bytes.load_u32_le(header, 104).to_u64()) & 0xffffffff).to_u32()
+}
+
+/// The hash of the header that `raw` starts with. All zeros, which no block has, when `raw` is
+/// shorter than that header.
+pub fn block_hash(raw: [u8]) -> [u8; 32] {
+    let len = header_len(raw)
+    if raw.len < len { return [0; 32] }
+    if len == HEADER_LEN { sha256d(raw[0..len]) } else { hash_v2(raw[0..len]) }
+}
+
+/// SHA-256 of `data` after twice the hash of `tag`.
+fn tagged(tag: str, data: [u8]) -> [u8; 32] {
+    let t = std.crypto.sha256(std.bytes.of_str(tag))
+    let all = std.bytes.Bytes.with_capacity(64 + data.len)
+    all.push_bytes(t)
+    all.push_bytes(t)
+    all.push_bytes(data)
+    std.crypto.sha256(all.view_of())
+}
+
+fn blake2b_256(data: [u8]) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    // Only a length that BLAKE2b doesn't have is refused.
+    try { std.crypto.blake2b_into(data, mut out)? } catch { _ => () }
+    out
+}
+
+fn push_zeros(mut out: std.bytes.Bytes, n: u64) {
+    out.resize(out.len() + n, 0)
+}
+
+/// What Bitcoin Knots does in `CBlockHeader::GetHash` for a 164-byte header:
+///
+///      0 version   4 previous hash  36 Merkle root  68 time  72 bits  76 nonce  80 nonce 2
+///     84 nonce 3  88 extranonce    104 time offset 108 transaction count      110 flags
+///    111 bits to clear in the XOR mask             112 XOR key  128 height   132 merge mining
+fn hash_v2(h: [u8]) -> [u8; 32] {
+    let prev: [u8; 32] = [0; 32]
+    for i in 0..32 { prev[i] = h[35 - i] }
+    let key = h[112..128]
+
+    let first = std.bytes.Bytes.with_capacity(119)
+    first.push_bytes(h[0..4])
+    first.push_bytes(prev)
+    first.push_bytes(h[128..132])
+    first.push_bytes(h[36..68])
+    first.push_bytes(h[68..72])
+    first.push_byte(0)
+    first.push_bytes(h[72..76])
+    first.push_bytes(h[108..110])
+    push_zeros(mut first, 2)
+    first.push_bytes(h[110..112])
+    first.push_bytes(tagged("Bitcoin block hash PoW XOR key", key))
+
+    let merge = std.bytes.Bytes.with_capacity(96)
+    merge.push_bytes(tagged("Bitcoin block header 1", first.view_of()))
+    push_zeros(mut merge, 32)
+    merge.push_bytes(h[132..164])
+    let second = tagged("Merge-mining hook", merge.view_of())
+
+    let pool = std.bytes.Bytes.with_capacity(52)
+    push_zeros(mut pool, 4)
+    pool.push_bytes(second)
+    pool.push_bytes(h[88..104])
+    let third = blake2b_256(pool.view_of())
+
+    let work = std.bytes.Bytes.with_capacity(176)
+    let kind = h[110] & 3
+    if kind == 0 {
+        let hidden = tagged("Bitcoin prevblock header, hashed", prev)
+        push_zeros(mut work, 6)
+        work.push_bytes(hidden[6..32])
+    } else if kind != 1 {
+        push_zeros(mut work, if kind == 3 { 80 } else { 48 })
+        work.push_bytes(second)
+    }
+    work.push_bytes(h[76..80])
+    work.push_bytes(h[80..84])
+    if kind == 1 {
+        work.push_bytes(h[84..88])
+        work.push_bytes(h[104..108])
+    } else {
+        work.push_bytes(h[104..108])
+        work.push_bytes(h[84..88])
+    }
+    work.push_bytes(third)
+    if kind == 1 { work.push_bytes(second) }
+    let last = blake2b_256(work.view_of())
+
+    // The XOR key keeps a pool's miners from knowing when they have found a block.
+    let mask: [u8; 32] = [0; 32]
+    let keyed = false
+    for i in 0..key.len {
+        if key[i] != 0 { keyed = true }
+    }
+    if keyed {
+        mask = tagged("Bitcoin block hash PoW XOR mask", key)
+        let clear = h[111].to_u64()
+        for i in 0..clear / 8 { mask[i] = 0 }
+        mask[clear / 8] = mask[clear / 8] & (0xffu8 >> (clear % 8).to_u8())
+    }
+    // Hashes are kept in the reverse of the order that they are printed in.
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32 { out[31 - i] = last[i] ^ mask[i] }
+    out
+}

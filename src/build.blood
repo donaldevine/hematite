@@ -144,8 +144,8 @@ fn share_blocks(batch: Batch, first_tx: u32) -> (Vec<u32>, Vec<BlockShare>) fail
     let size: u64 = 0
     for i in 0..batch.blocks.len() {
         let b = batch.blocks[i]
-        let at = b.at + HEADER_LEN
         let end = b.at + b.size.to_u64()
+        let at = b.at + header_len(raw[b.at..end])
         if at > end { fail Truncated { at: end } }
         let n = take_size(raw[0..end], mut at)?
         // Every transaction has at least 60 bytes, so this is no real count.
@@ -169,8 +169,8 @@ fn ParsedShare.read(mut p: ParsedShare, batch: Batch, share: BlockShare, file: O
         let b = batch.blocks[i]
         let at = b.at
         let end = b.at + b.size.to_u64()
-        let header = take_span(raw[0..end], mut at, HEADER_LEN)?
-        let hash = sha256d(cut(raw, header))
+        let header = take_span(raw[0..end], mut at, header_len(raw[b.at..end]))?
+        let hash = block_hash(cut(raw, header))
         p.block_keys.push(KeyRow { key: hash_key(hash), n: batch.from + i.to_u32() })
         let n = take_size(raw[0..end], mut at)?
         let weight = (at - b.at) * 4

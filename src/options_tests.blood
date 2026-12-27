@@ -29,6 +29,13 @@ test "the form with an equals sign" {
     assert options_text(["--cookie=u:p=q", "--http-addr=localhost:80"]) == "./db/mainnet /home/x/.bitcoin 127.0.0.1:8332 127.0.0.1:80 127.0.0.1:50001 127.0.0.1:4224 u:p=q - 500 500 4 /home/x/.bitcoin/blocks"
 }
 
+test "the chain" {
+    assert options_text(["--chain", "btc"]) == options_text([])
+    assert options_text(["--chain=xbt"]).starts_with("./db/mainnet-xbt /home/x/.bitcoin ")
+    assert options_text(["--network", "regtest", "--chain", "xbt", "--db-dir", "/d"]).starts_with("/d/regtest-xbt ")
+    assert options_text(["--chain", "bch"]) == "wrong: unknown chain \"bch\": btc or xbt"
+}
+
 test "where the blocks are read from" {
     assert options_text(["--network", "regtest", "--blocks-dir", "/disk/blocks"]).ends_with(" /disk/blocks")
     assert options_text(["--jsonrpc-import", "--network", "regtest"]).ends_with(" 4 -")
